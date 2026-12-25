@@ -29,7 +29,15 @@ internal class Track {
     }
 }
 internal class Choice {
-    public string Id,Size,Label,Codec;
+    public string Id,Label,Codec;
+    public int Height;
+    public double Bytes;
+    // Options run from best to worst: take the best one within the wanted height, else the smallest.
+    internal static int Nearest(List<Choice> items,int wanted) {
+        if(wanted==0 || items.Count==0) return items.Count==0?-1:0;
+        int i=items.FindIndex(c=>c.Height>0 && c.Height<=wanted);
+        return i<0?items.Count-1:i;
+    }
     public override string ToString() {return Label;}
 }
 internal class Preview {
@@ -59,15 +67,14 @@ internal class Preview {
             if((mp4 && t.ext!="mp4") || (webm && t.ext!="webm") || (mode=="avc" && !t.vcodec.StartsWith("avc"))) continue;
             bool separate=t.acodec=="none";
             if(separate && audio==null) continue;
-            string dim=Media.Dimensions(t.width.Value,t.height.Value);
-            if(!seen.Add(dim)) continue;
+            int height=Media.Height(t.width.Value,t.height.Value);
+            if(!seen.Add(Media.Quality(height))) continue;
             var videoBytes=t.Bytes(duration??0);
             var soundBytes=separate?audio.Bytes(duration??0):0;
-            var size=videoBytes>0 && (!separate || soundBytes>0)?"약 "+Media.Size(videoBytes+soundBytes):"용량 미상";
-            string fps=t.fps>0?"  ·  "+t.fps.Value.ToString("0.##")+" fps":"";
-            options.Add(new Choice{Id=t.format_id+(separate?"+"+audio.format_id:""),Size=size,
+            string fps=t.fps>30?" "+Math.Round(t.fps.Value)+"fps":"";
+            options.Add(new Choice{Height=height,Bytes=videoBytes>0 && (!separate || soundBytes>0)?videoBytes+soundBytes:0,Id=t.format_id+(separate?"+"+audio.format_id:""),
                 Codec=Media.Codec(t.vcodec)+" + "+Media.Codec(separate?audio.acodec:t.acodec),
-                Label=(options.Count==0?"최고  ·  ":"")+dim+fps});
+                Label=Media.Quality(height)+fps});
         }
         return options;
     }
@@ -103,10 +110,36 @@ internal class Media {
         var t=TimeSpan.FromSeconds(Math.Round(sec));
         return (t.TotalHours>=1?((int)t.TotalHours)+":":"")+t.ToString(@"mm\:ss");
     }
+    // Accepts "83", "1:23", "1:02:03" and fractions of a second.
+    internal static bool TryTime(string text,out double seconds) {
+        seconds=0;
+        var parts=(text??"").Trim().Split(':');
+        if(parts.Length>3) return false;
+        for(int i=0;i<parts.Length;i++) {
+            if(!double.TryParse(parts[i],i==parts.Length-1?NumberStyles.AllowDecimalPoint:NumberStyles.None,CultureInfo.InvariantCulture,out var n)
+                || (i>0 && n>=60)) return false;
+            seconds=seconds*60+n;
+        }
+        return true;
+    }
+    // Blank ends mean the start or end of the video. A null section is the whole video; false means invalid input.
+    internal static bool TrySection(string start,string end,double duration,out (double From,double To)? section) {
+        section=null;
+        double from=0,to=double.PositiveInfinity;
+        if(!string.IsNullOrWhiteSpace(start) && !TryTime(start,out from)) return false;
+        if(!string.IsNullOrWhiteSpace(end) && !TryTime(end,out to)) return false;
+        if(duration>0 && to>=Math.Floor(duration)) to=double.PositiveInfinity;
+        if(from>=to || (duration>0 && from>=duration)) return false;
+        if(from>0 || !double.IsInfinity(to)) section=(from,to);
+        return true;
+    }
     internal static string Dimensions(int w,int h) {
         int shortSide=Math.Min(w,h);
         return (shortSide>=4320?"8K  ·  ":shortSide>=2160?"4K  ·  ":"")+w+" × "+h;
     }
+    // Cropped and vertical videos keep the name of their 16:9 equivalent, as YouTube labels them.
+    internal static int Height(int w,int h) => Math.Max(Math.Min(w,h),(int)Math.Round(Math.Max(w,h)*9/16.0));
+    internal static string Quality(int height) => height>=4320?"8K":height>=2160?"4K":height+"p";
     internal static string Codec(string code) {
         string c=(code??"—").Split('.')[0].ToUpperInvariant();
         switch(c) {case "AVC1":case "H264":return "H.264";case "AV01":return "AV1";case "MP4A":return "AAC";case "VP09":return "VP9";default:return c;}
@@ -119,7 +152,9 @@ internal class Media {
         public string codec_type,codec_name,sample_rate,avg_frame_rate,r_frame_rate,color_transfer,pix_fmt,channel_layout;
         public int width,height,channels;
         public Dictionary<string,int> disposition;
+        public SideData[] side_data_list;
     }
+    public class SideData {public double rotation;}
     public class FormatInfo {
         public string duration,bit_rate;
         public Dictionary<string,string> tags;
@@ -136,7 +171,7 @@ internal class Media {
         if(!File.Exists(file)) throw new IOException("파일이 이동되었거나 삭제되었습니다.");
         string tool=Engine.Tool("ffprobe");
         if(tool==null) throw new IOException("FFprobe를 찾을 수 없습니다. FFmpeg를 설치하세요.");
-        var args="-v error -protocol_whitelist file -show_entries stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,sample_rate,channels,channel_layout,pix_fmt,color_transfer:stream_disposition=attached_pic:format=duration,bit_rate:format_tags=title,artist,purl,comment,date -of json";
+        var args="-v error -protocol_whitelist file -show_entries stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,sample_rate,channels,channel_layout,pix_fmt,color_transfer:stream_disposition=attached_pic:stream_side_data=rotation:format=duration,bit_rate:format_tags=title,artist,purl,comment,date -of json";
         using(var p=new Process()) {
             p.StartInfo=new ProcessStartInfo(tool){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,StandardOutputEncoding=Encoding.UTF8};
             foreach(string arg in args.Split(' ')) p.StartInfo.ArgumentList.Add(arg);
@@ -150,6 +185,7 @@ internal class Media {
             var v=data.streams.FirstOrDefault(x=>x.codec_type=="video" && (x.disposition==null || !x.disposition.ContainsKey("attached_pic") || x.disposition["attached_pic"]==0));
             if(v==null) throw new IOException("영상 트랙이 없는 파일입니다.");
             var a=data.streams.FirstOrDefault(x=>x.codec_type=="audio");
+            if(v.side_data_list?.Any(d=>Math.Abs(d.rotation)%180==90)==true) (v.width,v.height)=(v.height,v.width);
             double fps=Rate(v.avg_frame_rate);
             if(fps==0) fps=Rate(v.r_frame_rate);
             var f=data.format;

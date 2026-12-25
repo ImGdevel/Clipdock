@@ -12,6 +12,29 @@ using Avalonia.Media;
 using Avalonia.Input.Platform;
 
 internal sealed partial class Clipdock {
+    MenuFlyout Menu() {
+        MenuItem Item(object header,Action click) {
+            var item=new MenuItem{Header=header};item.Click+=(_,_)=>click();return item;
+        }
+        var place=T("",12,Gray);place.MaxWidth=260;
+        var formats=new MenuItem{Header="파일 형식"};
+        void Mark() {for(int i=0;i<Modes.Length;i++)((MenuItem)formats.Items[i]).IsChecked=Modes[i].Key==mode;}
+        foreach(var (key,name) in Modes) {
+            var item=Item(name,()=>{
+                mode=key;Mark();Ready();
+                try{Remember("format",mode);}catch{State("형식을 기억할 수 없습니다.","이번 실행에는 적용됩니다.",Red);}
+                Options();
+            });
+            item.ToggleType=MenuItemToggleType.Radio;
+            formats.Items.Add(item);
+        }
+        var menu=new MenuFlyout{Placement=PlacementMode.BottomEdgeAlignedRight};
+        foreach(var item in new Control[]{Item(Stack(2,T("저장 위치 변경"),place),PickFolder),
+            Item("저장 폴더 열기",()=>{if(ApplyFolder(folder))Reveal(folder,false);}),formats,new Separator(),
+            Item("다운로드 기록",History),Item("파일 정보 열기",PickFile),Item("앱 정보",About)})menu.Items.Add(item);
+        menu.Opening+=(_,_)=>{place.Text=folder;ToolTip.SetTip(place,folder);Mark();};
+        return menu;
+    }
     async void Paste() {
         try {
             string value=(await Clipboard.TryGetTextAsync())?.Trim();
@@ -20,13 +43,11 @@ internal sealed partial class Clipdock {
             url.Focus();url.SelectAll();
         } catch {State("클립보드를 읽지 못했습니다.","주소 입력란에 직접 붙여넣어 주세요.",Red);}
     }
-    bool ApplyFolder() {
+    bool ApplyFolder(string path) {
         try {
-            string path=(destination.Text??"").Trim().Trim('"');
-            if(!Path.IsPathFullyQualified(path)) throw new IOException("절대 경로를 입력하거나 폴더를 선택하세요.");
+            if(!Path.IsPathFullyQualified(path)) throw new IOException("⋯ 메뉴에서 저장 위치를 다시 선택하세요.");
             folder=Path.GetFullPath(path);
             Directory.CreateDirectory(folder);
-            destination.Text=folder;
             Remember("folder",folder);
             return true;
         }catch(Exception e){State("저장 위치를 확인하세요.",e.Message,Red);return false;}
@@ -36,7 +57,7 @@ internal sealed partial class Clipdock {
             var initial=await StorageProvider.TryGetFolderFromPathAsync(folder);
             var chosen=await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions {Title="영상 저장 위치",SuggestedStartLocation=initial,AllowMultiple=false});
             var path=chosen.FirstOrDefault()?.TryGetLocalPath();
-            if(path!=null) {destination.Text=path;ApplyFolder();}
+            if(path!=null) ApplyFolder(path);
         } catch(Exception e){Message("폴더를 선택하지 못했습니다.",e.Message);}
     }
     async void PickFile() {

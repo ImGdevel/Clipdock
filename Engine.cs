@@ -73,8 +73,12 @@ internal sealed class Engine {
         }
         return id!=null && Regex.IsMatch(id,@"\A[A-Za-z0-9_-]{11}\z") ? "https://www.youtube.com/watch?v="+id : null;
     }
+    static bool SplitsRequests(string ffmpeg) {
+        using var p=Process.Start(new ProcessStartInfo(ffmpeg,"-hide_banner -h protocol=http"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true});
+        return p.StandardOutput.ReadToEnd().Contains("-request_size");
+    }
     static string Q(string s) { return "\""+s+"\""; }
-    internal static string Arguments(string link, string format="bv+ba/b", bool preview=false, string container="") {
+    internal static string Arguments(string link, string format="bv+ba/b", bool preview=false, string container="", (double From,double To)? section=null) {
         if (!new[]{"","mp4","webm","mkv"}.Contains(container)) throw new ArgumentException("지원하지 않는 형식입니다.");
         if (link==null || Link(link)!=link) throw new ArgumentException("영상 주소를 확인해 주세요.");
         if (format!="bv+ba/b" && !Regex.IsMatch(format,@"\A[A-Za-z0-9_-]+(?:\+[A-Za-z0-9_-]+)?\z"))
@@ -93,6 +97,13 @@ internal sealed class Engine {
             Q("%(.{id,title,channel,uploader,upload_date,view_count,duration,format_id})j")+
             " --print "+Q("%(formats.:.{format_id,ext,width,height,vcodec,acodec,fps,filesize,filesize_approx,tbr,has_drm})j")+" -- "+Q(link);
         if(container!="") common+=" --merge-output-format "+container+" --remux-video "+container;
+        if(section is var (from,to)) {
+            if(!(from>=0 && to>from)) throw new ArgumentException("구간을 확인해 주세요.");
+            string N(double n)=>double.IsInfinity(n)?"inf":n.ToString("0.###",System.Globalization.CultureInfo.InvariantCulture);
+            common+=" --download-sections "+Q("*"+N(from)+"-"+N(to))+" --downloader-args "+Q("ffmpeg_o:-progress pipe:2 -nostats");
+            // YouTube throttles the single open-ended request FFmpeg makes by default.
+            if(SplitsRequests(ff)) common+=" --downloader-args "+Q("ffmpeg_i:-request_size 10485760");
+        }
         return common+" --no-simulate --embed-metadata --no-embed-info-json --newline --progress --progress-delta 0.4"+
             " --progress-template "+Q("download:STEP|%(info.vcodec)s|%(progress._percent_str)s|%(progress._speed_str)s")+
             " --print "+Q("before_dl:INFO|%(resolution)s|%(title)s")+
@@ -111,11 +122,23 @@ internal sealed class Engine {
         }
         throw new IOException("저장할 파일 이름을 정하지 못했습니다.");
     }
-    async Task Execute(string args,string working,Action<string> report,int timeout) {
+    // Sets the display rotation (clockwise degrees) without re-encoding.
+    async Task Rotate(string path,string stage,int degrees) {
+        string output=Path.Combine(stage,"rotated"+Path.GetExtension(path));
+        bool mp4=path.EndsWith(".mp4",StringComparison.OrdinalIgnoreCase);
+        try {
+            await Execute(Tool("ffmpeg"),"-nostdin -v error -display_rotation:v:0 "+(-degrees)+" -i "+Q(path)+
+                " -map 0 -dn -c copy "+(mp4?"-movflags use_metadata_tags ":"")+Q(output),stage,_=>{},0);
+        } catch(IOException ex) when(ex.Message.Contains("display_rotation")) {
+            throw new IOException("영상을 회전하려면 FFmpeg를 최신 버전으로 업데이트하세요.");
+        }
+        File.Move(output,path,true);
+    }
+    async Task Execute(string binary,string args,string working,Action<string> report,int timeout) {
         using var limit=CancellationTokenSource.CreateLinkedTokenSource(cancel.Token);
         if(timeout>0) limit.CancelAfter(timeout);
         var token=limit.Token;
-        var binary=await Binary(token);
+        binary??=await Binary(token);
         var error=new StringBuilder();
         using var p=new Process();
         p.StartInfo=new ProcessStartInfo(binary,args){UseShellExecute=false,CreateNoWindow=true,
@@ -125,6 +148,8 @@ internal sealed class Engine {
         p.ErrorDataReceived+=(o,e)=>{
             if(e.Data==null)return;
             if(e.Data.StartsWith("STEP|"))report(e.Data);
+            else if(e.Data.StartsWith("out_time_us="))report("TIME|"+e.Data[12..]);
+            else if(Regex.IsMatch(e.Data,@"\A[a-z0-9_]+=\s*\S*\z")) {/* Other FFmpeg progress fields. */}
             else {error.AppendLine(e.Data);if(error.Length>5000)error.Remove(0,error.Length-5000);}
         };
         token.ThrowIfCancellationRequested();
@@ -137,19 +162,20 @@ internal sealed class Engine {
     }
     internal async Task<Preview> Inspect(string link) {
         var lines=new List<string>();
-        await Execute(Arguments(link,"bv+ba/b",true),Home,line=>{
+        await Execute(null,Arguments(link,"bv+ba/b",true),Home,line=>{
             if(line.StartsWith("{") || line.StartsWith("[")) lines.Add(line);
         },150000);
         return Preview.Parse(lines,link);
     }
-    internal async Task<string> Run(string link, string folder, Action<string> report, string format="bv+ba/b",string container="") {
-        var args=Arguments(link,format,false,container);
+    internal async Task<string> Run(string link, string folder, Action<string> report, string format="bv+ba/b",string container="",
+        (double From,double To)? section=null,int rotate=0) {
+        var args=Arguments(link,format,false,container,section);
         Directory.CreateDirectory(folder);
         string stage=Path.Combine(folder,".clip-"+Guid.NewGuid().ToString("N").Substring(0,12));
         Directory.CreateDirectory(stage);
         try {
             string path=null;
-            await Execute(args,stage,line=>{
+            await Execute(null,args,stage,line=>{
                 if(line.StartsWith("FILE|")) path=line.Substring(5);
                 else report(line);
             },0);
@@ -162,6 +188,7 @@ internal sealed class Engine {
                 if(!string.Equals(Path.GetDirectoryName(path),stage,StringComparison.OrdinalIgnoreCase)
                     || !Regex.IsMatch(path,@"\.(mp4|mkv|webm|mov|m4v|avi|flv|3gp|ts)\z",RegexOptions.IgnoreCase)
                     || !File.Exists(path) || new FileInfo(path).Length==0) throw new IOException("완성된 동영상 파일을 확인할 수 없습니다.");
+                if(rotate!=0) await Rotate(path,stage,rotate);
                 string result=MoveUnique(path,folder);
                 return result;
             }
