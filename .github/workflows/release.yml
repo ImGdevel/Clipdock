@@ -1,0 +1,79 @@
+name: Build and release
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.rid }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {rid: win-x64, runner: windows-2025}
+          - {rid: win-arm64, runner: windows-11-arm}
+          - {rid: osx-x64, runner: macos-26-intel}
+          - {rid: osx-arm64, runner: macos-26}
+          - {rid: linux-x64, runner: ubuntu-24.04}
+          - {rid: linux-arm64, runner: ubuntu-24.04-arm}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      RID: ${{ matrix.rid }}
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Build standalone app
+        run: |
+          dotnet restore --locked-mode
+          dotnet publish -r "$RID" -c Release --self-contained true -o out
+      - name: Test and package
+        run: bash scripts/package.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: clipdock-${{ matrix.rid }}
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 5
+  release:
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: clipdock-*
+          merge-multiple: true
+          path: dist
+      - name: Publish verified tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/.*<Version>\(.*\)<\/Version>.*/\1/p' Clipdock.csproj)
+          test "$GITHUB_REF_NAME" = "v$version"
+          cd dist
+          for f in Clipdock.exe Clipdock-win-arm64.exe Clipdock-osx-{x64,arm64}.zip Clipdock-linux-{x64,arm64}.tar.gz; do test -s "$f"; done
+          cp ../LICENSE ../NOTICE.md .
+          sha256sum Clipdock* LICENSE NOTICE.md > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Clipdock $GITHUB_REF_NAME" --notes-file ../RELEASE.md --latest ./*

@@ -1,55 +1,51 @@
 # Clipdock
 
-Windows에서 YouTube 링크 하나로 영상과 음성을 최고 품질로 받아 한 파일로 저장합니다. 다운로드가 허용된 영상에만 사용하세요.
+Windows, macOS, Linux에서 YouTube 영상 정보를 확인하고 원하는 형식과 화질로 저장하는 데스크톱 앱입니다. 기존 영상 파일의 기술 정보는 인터넷 연결 없이 조회할 수 있습니다.
 
-**[Windows x64 실행 파일 다운로드](https://github.com/ImGdevel/Clipdock/releases/latest/download/Clipdock.exe)** · [릴리스 및 체크섬](https://github.com/ImGdevel/Clipdock/releases/latest)
+**[최신 릴리스](https://github.com/ImGdevel/Clipdock/releases/latest)**  ·  [자동 빌드](https://github.com/ImGdevel/Clipdock/actions/workflows/release.yml)  ·  [MIT 라이선스](LICENSE)
 
-![Clipdock 다운로드 화면](docs/clipdock.png)
+## 내 컴퓨터에 맞는 파일
 
-## 실행 환경
+| 컴퓨터 | Intel / AMD 64비트 | ARM64 |
+|---|---|---|
+| Windows | [Clipdock.exe](https://github.com/ImGdevel/Clipdock/releases/latest/download/Clipdock.exe) | [Windows ARM64](https://github.com/ImGdevel/Clipdock/releases/latest/download/Clipdock-win-arm64.exe) |
+| macOS | [Intel Mac](https://github.com/ImGdevel/Clipdock/releases/latest/download/Clipdock-osx-x64.zip) | [Apple Silicon](https://github.com/ImGdevel/Clipdock/releases/latest/download/Clipdock-osx-arm64.zip) |
+| Linux | [Linux x64](https://github.com/ImGdevel/Clipdock/releases/latest/download/Clipdock-linux-x64.tar.gz) | [Linux ARM64](https://github.com/ImGdevel/Clipdock/releases/latest/download/Clipdock-linux-arm64.tar.gz) |
 
-Windows 10 또는 11 x64와 .NET Framework 4.8이 필요합니다. yt-dlp는 앱에 포함되어 있습니다. FFmpeg와 FFprobe, 최신 Node.js 또는 Deno는 별도 설치가 필요합니다. 이미 설치되어 있고 PATH에서 찾을 수 있으면 곧바로 실행하세요.
+Windows에서는 실행 파일을 열고, macOS와 Linux에서는 압축을 푼 뒤 Clipdock을 실행하세요. .NET 런타임이 포함되어 있습니다. Linux는 glibc, X11 또는 XWayland, 한글 글꼴이 필요합니다. 배포 파일에 공인 Windows 서명 또는 Apple Developer ID 서명·공증이 없어 보안 경고가 표시되거나 실행이 제한될 수 있습니다. 릴리스에서 SHA256SUMS.txt를 확인하세요.
 
-필요한 도구가 없다면 PowerShell에서 아래 명령으로 설치한 뒤 앱을 다시 여세요.
+## 설치
 
-```powershell
-winget install --id Gyan.FFmpeg -e
-winget install --id DenoLand.Deno -e
-```
+FFmpeg와 FFprobe, 최신 Node.js 또는 Deno가 필요합니다. 이미 PATH에서 찾을 수 있다면 건너뛰세요.
+
+- Windows PowerShell에서 `winget install Gyan.FFmpeg`와 `winget install DenoLand.Deno`를 실행합니다.
+- macOS에서 Homebrew를 사용한다면 `brew install ffmpeg deno`를 실행합니다.
+- Linux에서는 배포판에 맞는 FFmpeg와 [Deno](https://deno.com/)를 설치합니다.
+
+앱을 다시 열고 링크를 입력하세요. 최초 조회 시 GitHub에서 공식 yt-dlp 2026.12.12를 받아 SHA-256을 검증합니다. 일치하는 기존 사본이 있다면 재사용합니다.
 
 ## 사용법
 
-1. Clipdock.exe를 열고 YouTube 영상 링크를 붙여넣습니다.
-2. Enter 키 또는 ‘최고 화질로 다운로드’를 누릅니다.
-3. 완료 후 ‘파일 보기’를 누르면 탐색기에서 파일을 선택해 보여 줍니다.
+1. 일반 영상, Shorts 또는 공유 링크를 붙여넣으면 제목, 채널, 업로드 날짜, 조회수, 재생 시간과 썸네일을 표시합니다. 재생목록 링크에 영상 ID가 있으면 해당 영상만 처리합니다.
+2. 첫 실행 시 **MP4**와 해당 형식의 최고 화질을 선택합니다. H.264 호환성이 필요하면 **MP4 (H.264)**를 선택하세요. WebM, MKV, 자동도 지원합니다. 영상과 음성을 재인코딩하지 않으므로 형식에 따라 제공 화질이 달라집니다. 용량은 추정치입니다.
+3. **폴더 선택**을 누르거나 전체 경로를 입력하고 다운로드하세요. 선택한 형식과 저장 위치를 기억합니다. 기존 파일과 이름이 겹치면 번호를 붙입니다.
+4. 완료 후 **영상 정보**에서 실제 파일의 해상도, FPS, 코덱, 비트레이트, 색상, 크기를 확인하세요. **파일 정보 열기**로 기존 영상도 검사할 수 있습니다. 이전 버전 파일은 파일명에 남은 영상 ID로 원본 링크를 추정합니다. 채널 정보가 없다면 **YouTube 정보 조회**를 누르세요.
+5. **다운로드 기록**에는 최근 100건의 경로와 출처 정보가 이 기기에만 보관됩니다. 기록 삭제는 동영상 파일이나 내장된 메타데이터를 지우지 않습니다.
 
-기본 저장 위치는 Windows 다운로드 폴더입니다. ‘변경’으로 선택한 폴더는 다음 실행에도 유지합니다. 같은 이름의 파일이 있으면 번호를 붙입니다. 긴 영상은 저장할 공간을 충분히 확보하세요. 병합하는 동안 원본 트랙과 최종 파일을 동시에 보관합니다.
+## 권한과 개인정보
 
-## 동작과 제한
+[YouTube 서비스 약관](https://www.youtube.com/t/terms)은 자동 접근과 다운로드를 제한합니다. 서비스와 해당 권리자로부터 필요한 허가를 받은 범위에서만 사용하세요. Clipdock의 라이선스는 콘텐츠의 소유권이나 이용 허가를 제공하지 않습니다. 로그인, 멤버십, 진행 중인 라이브 방송은 지원하지 않습니다.
 
-- 일반 영상과 Shorts, 공유 링크, 종료된 라이브 영상 링크를 지원합니다. 재생목록 정보는 제외합니다.
-- 현재 접근할 수 있는 형식 중 해상도와 프레임률을 우선해 고릅니다. 별도 음성 트랙을 받아 FFmpeg로 합칩니다. 별도 트랙을 구할 수 없으면 음성이 포함된 형식을 사용합니다. 진행률은 영상과 음성 각각에 대해 표시합니다.
-- 형식에 따라 MP4, WebM, MKV 등으로 저장될 수 있습니다. YouTube에 올리기 전 파일의 품질을 복원하지는 않습니다.
-- 진행 중인 방송, 로그인이나 별도 권한이 필요한 영상은 지원하지 않습니다. 브라우저 쿠키를 가져오지 않습니다.
-- %LOCALAPPDATA%\Clipdock에 마지막 저장 위치와 내장한 yt-dlp 실행 파일의 검증된 사본을 둡니다. 앱에 자동 업데이트 기능은 없습니다. YouTube가 변경되면 엔진을 갱신해야 할 수 있습니다.
+유효한 링크 입력 시 YouTube와 썸네일 서버에 조회가 전송됩니다. 브라우저 쿠키를 읽지 않습니다. 새 파일에는 컨테이너가 지원하는 범위에서 제목, 채널, 설명, 원본 주소 등 출처 태그를 기록합니다. 다운로드한 파일을 공유할 경우 이 정보가 포함될 수 있습니다. 설정과 기록, 엔진 사본은 OS의 로컬 응용 프로그램 데이터 아래 Clipdock 폴더에 저장합니다.
 
-## 소스에서 빌드
+## 빌드 및 배포
 
-Windows PowerShell에서 소스 폴더로 이동한 뒤 아래 명령으로 빌드합니다.
+.NET 10 SDK 이상에서 `dotnet restore --locked-mode`, `dotnet run`으로 실행합니다. 단일 파일은 `dotnet publish -c Release -r win-x64 --self-contained true`처럼 대상 RID를 지정합니다. 빌드한 앱의 `--self-test`는 외부 영상에 접속하지 않고 URL, 화질 선택, 라이선스 리소스, 화면 구성을 검사합니다.
 
-```powershell
-.\Build.ps1
-```
+[GitHub Actions](.github/workflows/release.yml)는 main 푸시와 PR에서 6개 환경을 병렬로 검증합니다. 프로젝트 버전과 일치하는 v로 시작하는 태그를 푸시하면 모든 테스트가 성공한 후에만 릴리스와 SHA-256 목록을 만듭니다.
 
-빌드 스크립트는 공식 GitHub 릴리스에서 yt-dlp.exe를 받아 SHA-256을 확인한 다음 .NET Framework C# 컴파일러로 Clipdock.exe를 만듭니다. 버전을 변경하려면 공식 배포판의 체크섬을 확인해 Build.ps1의 버전과 해시, Engine.cs의 Hash 값을 함께 바꾸세요.
+## 라이선스
 
-## 외부 구성 요소
+Copyright (c) 2026 Clipdock contributors
 
-Clipdock contains an unmodified standalone yt-dlp.exe 2026.12.12, executed as a separate process. The bundled executable includes GPLv3+ components. See COPYING.GPLv3 and the upstream licensing and source links below. FFmpeg, Node.js and Deno are external programs and are not bundled.
-
-- [yt-dlp release and source archive](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12)
-- [Corresponding source, build scripts and dependencies](https://github.com/yt-dlp/yt-dlp/tree/2026.12.12)
-- [Licensing](https://github.com/yt-dlp/yt-dlp/blob/2026.12.12/README.md#licensing)
-- [FFmpeg](https://ffmpeg.org/)
-- [Node.js](https://nodejs.org/)
-- [Deno](https://deno.com/)
+Clipdock 자체 코드는 v1.1.0부터 [MIT](LICENSE)입니다. [외부 구성 요소 고지](NOTICE.md) 및 [개별 라이선스](docs/licenses)를 참조하세요. yt-dlp와 FFmpeg, Node.js, Deno는 독립된 외부 프로그램입니다. 이전 버전 v1.0.0의 내장 yt-dlp 실행 파일에는 [당시 배포본](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12)의 GPLv3+ 조건이 적용됩니다.

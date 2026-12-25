@@ -1,54 +1,64 @@
+// SPDX-License-Identifier: MIT
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
+using System.Net.Http;
 
 internal sealed class Engine {
-    internal static readonly string Home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Clipdock");
-    const string Hash = "4ECF269CF8D492DF9A1E5C8B52658A2B531BB18CB7739045229707FA3D8C76B6";
-    static string Digest(string path) {
-        using (var s = File.OpenRead(path))
-        using (var h = SHA256.Create()) return BitConverter.ToString(h.ComputeHash(s)).Replace("-", "");
+    internal static readonly string Home=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Clipdock");
+    internal static readonly HttpClient Http=new(){Timeout=TimeSpan.FromSeconds(90)};
+    static readonly SemaphoreSlim Install=new(1);
+    internal static (string name,string hash) Asset() {
+        bool arm=RuntimeInformation.ProcessArchitecture==Architecture.Arm64;
+        if(OperatingSystem.IsMacOS()) return ("yt-dlp_macos","1f5896e8d8f6a29c97ce1b9831923284cbe852d086a52b9d7286065e5bbed619");
+        if(OperatingSystem.IsLinux()) return arm
+            ? ("yt-dlp_linux_aarch64","13bfe554bc33a4c476a57f95484ddc3003a67d57381002ce2193005b84cbb81a")
+            : ("yt-dlp_linux","57fb976d662123be366065e364f0f4a8924007c2988c7b1ca3b309201333cc7a");
+        if(arm) return ("yt-dlp_arm64.exe","3d672ebda85418e572033f6239c9f93f1c93b0db4f85460a84e62333e3e2a229");
+        if(!Environment.Is64BitProcess) return ("yt-dlp_x86.exe","297e4b4e86a1b7fe35c154b1391e99bca7e3025b7dd96afa9fca794389acc863");
+        return ("yt-dlp.exe","4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6");
     }
-    internal static string Binary() {
-        Directory.CreateDirectory(Home);
-        string file = Path.Combine(Home, "yt-dlp-" + Hash.Substring(0,12) + ".exe");
-        if (File.Exists(file) && Digest(file)==Hash) return file;
-        string tmp = file+"."+Guid.NewGuid().ToString("N")+".tmp";
+    internal static string CachePath => Path.Combine(Home,"yt-dlp-"+Asset().hash[..12].ToUpperInvariant()+(OperatingSystem.IsWindows()?".exe":""));
+    static string Digest(string path) {
+        using var input=File.OpenRead(path);
+        return Convert.ToHexStringLower(SHA256.HashData(input));
+    }
+    static async Task<string> Binary(CancellationToken token) {
+        await Install.WaitAsync(token);
+        string file=CachePath, temp=file+"."+Guid.NewGuid().ToString("N");
+        var (name,hash)=Asset();
         try {
-            using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("engine"))
-            using (var output = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write)) s.CopyTo(output);
-            if (Digest(tmp)!=Hash) throw new IOException("내장 파일을 검증하지 못했습니다.");
-            try { File.Move(tmp,file); }
-            catch (IOException) { if (!File.Exists(file) || Digest(file)!=Hash) throw new IOException("다운로드 엔진 검증 실패. " + file); }
-        } finally { if (File.Exists(tmp)) File.Delete(tmp); }
-        return file;
+            Directory.CreateDirectory(Home);
+            if(File.Exists(file) && Digest(file)==hash) return file;
+            var bytes=await Http.GetByteArrayAsync("https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/"+name,token);
+            await File.WriteAllBytesAsync(temp,bytes,token);
+            if(Digest(temp)!=hash) throw new IOException("yt-dlp 파일 검증에 실패했습니다.");
+            if(!OperatingSystem.IsWindows()) File.SetUnixFileMode(temp,UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute);
+            File.Move(temp,file,true);
+            return file;
+        } finally {Install.Release(); if(File.Exists(temp)) File.Delete(temp);}
     }
     internal static string Tool(string name) {
-        var folders = new List<string> {Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"nodejs"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Microsoft","WinGet","Links"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".deno","bin")};
-        folders.AddRange((Environment.GetEnvironmentVariable("PATH")??"").Split(';'));
-        folders.AddRange((Environment.GetEnvironmentVariable("PATH",EnvironmentVariableTarget.User)??"").Split(';'));
-        foreach (string f in folders) {
-            string d = f.Trim().Trim('"');
-            if (!Regex.IsMatch(d,@"^[a-zA-Z]:\\")) continue;
-            try {
-                string p = Path.Combine(d,name+".exe");
-                if (File.Exists(p)) return p;
-            } catch (ArgumentException) {}
-        }
-        return null;
+        string exe=name+(OperatingSystem.IsWindows()?".exe":"");
+        var folders=new List<string> {Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".deno","bin")};
+        if(OperatingSystem.IsWindows()) {
+            folders.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"nodejs"));
+            folders.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Microsoft","WinGet","Links"));
+            folders.AddRange((Environment.GetEnvironmentVariable("PATH",EnvironmentVariableTarget.User)??"").Split(';'));
+        } else folders.AddRange(new[]{"/opt/homebrew/bin","/usr/local/bin","/usr/bin",Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".local","bin")});
+        folders.AddRange((Environment.GetEnvironmentVariable("PATH")??"").Split(Path.PathSeparator));
+        return folders.Select(x=>x.Trim().Trim('"')).Where(Path.IsPathFullyQualified).Select(x=>Path.Combine(x,exe)).FirstOrDefault(File.Exists);
     }
     internal static string Link(string text) {
-        string input = text.Trim();
+        string input = (text??"").Trim();
         if (input.Length>4096 || input.IndexOfAny(new char[]{'\r','\n','\\',' '})>=0) return null;
         if (!input.Contains("://")) input = "https://" + input;
         Uri u;
@@ -64,38 +74,34 @@ internal sealed class Engine {
         return id!=null && Regex.IsMatch(id,@"\A[A-Za-z0-9_-]{11}\z") ? "https://www.youtube.com/watch?v="+id : null;
     }
     static string Q(string s) { return "\""+s+"\""; }
-    internal static string Arguments(string link) {
+    internal static string Arguments(string link, string format="bv+ba/b", bool preview=false, string container="") {
+        if (!new[]{"","mp4","webm","mkv"}.Contains(container)) throw new ArgumentException("지원하지 않는 형식입니다.");
+        if (link==null || Link(link)!=link) throw new ArgumentException("영상 주소를 확인해 주세요.");
+        if (format!="bv+ba/b" && !Regex.IsMatch(format,@"\A[A-Za-z0-9_-]+(?:\+[A-Za-z0-9_-]+)?\z"))
+            throw new ArgumentException("잘못된 화질 정보입니다.");
         string ff = Tool("ffmpeg"), node=Tool("node"), deno=Tool("deno");
-        if (ff==null || !File.Exists(Path.Combine(Path.GetDirectoryName(ff),"ffprobe.exe")))
-            throw new InvalidOperationException("FFmpeg와 FFprobe가 필요합니다. PowerShell에서 winget install Gyan.FFmpeg 실행 후 앱을 다시 열어 주세요.");
+        if (ff==null || Tool("ffprobe")==null)
+            throw new InvalidOperationException("FFmpeg와 FFprobe가 필요합니다. 앱 정보의 설치 안내를 확인하세요.");
         if (deno==null && node==null)
-            throw new InvalidOperationException("Deno 또는 Node.js가 필요합니다. PowerShell에서 winget install DenoLand.Deno 실행 후 앱을 다시 열어 주세요.");
-        return "--ignore-config --no-plugin-dirs --no-remote-components --no-js-runtimes --js-runtimes "+
+            throw new InvalidOperationException("Deno 또는 Node.js가 필요합니다. 앱 정보의 설치 안내를 확인하세요.");
+        var common="--ignore-config --no-plugin-dirs --no-remote-components --no-js-runtimes --js-runtimes "+
             Q(deno!=null?"deno:"+deno:"node:"+node)+" --ffmpeg-location "+Q(ff)+
-            " --no-playlist --no-simulate --no-overwrites --windows-filenames --encoding utf-8 --color never"+
+            " --no-playlist --no-overwrites --windows-filenames --encoding utf-8 --color never"+
             " --match-filters \"!is_live\" --abort-on-unavailable-fragments --socket-timeout 20 --retries 4 --fragment-retries 4"+
-            " -S res,fps -f \"bv+ba/b\" --newline --progress --progress-delta 0.4"+
+            " -S res,fps -f "+Q(format);
+        if(preview) return common+" --simulate --print "+
+            Q("%(.{id,title,channel,uploader,upload_date,view_count,duration,format_id})j")+
+            " --print "+Q("%(formats.:.{format_id,ext,width,height,vcodec,acodec,fps,filesize,filesize_approx,tbr,has_drm})j")+" -- "+Q(link);
+        if(container!="") common+=" --merge-output-format "+container+" --remux-video "+container;
+        return common+" --no-simulate --embed-metadata --no-embed-info-json --newline --progress --progress-delta 0.4"+
             " --progress-template "+Q("download:STEP|%(info.vcodec)s|%(progress._percent_str)s|%(progress._speed_str)s")+
             " --print "+Q("before_dl:INFO|%(resolution)s|%(title)s")+
             " --print "+Q("after_move:FILE|%(filepath)s")+
             " -o "+Q("%(title).90s [%(id)s].%(ext)s")+" -- "+Q(link);
     }
-    [DllImport("kernel32.dll")] static extern IntPtr CreateJobObject(IntPtr a, string name);
-    [DllImport("kernel32.dll")] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
-    [DllImport("kernel32.dll")] static extern bool TerminateJobObject(IntPtr job, uint code);
-    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
-    readonly object gate = new object();
-    IntPtr job;
-    bool stopped,committed;
-    internal bool Stopped { get { lock(gate) return stopped; } }
-    internal bool Stop() {
-        lock(gate) {
-            if (committed) return false;
-            stopped=true;
-            if(job!=IntPtr.Zero) TerminateJobObject(job,1);
-            return true;
-        }
-    }
+    readonly CancellationTokenSource cancel=new();
+    internal bool Stopped=>cancel.IsCancellationRequested;
+    internal void Stop()=>cancel.Cancel();
     internal static string MoveUnique(string file,string folder) {
         string stem=Path.GetFileNameWithoutExtension(file),ext=Path.GetExtension(file);
         for(int i=0;i<10000;i++) {
@@ -105,58 +111,61 @@ internal sealed class Engine {
         }
         throw new IOException("저장할 파일 이름을 정하지 못했습니다.");
     }
-    internal string Run(string link, string folder, Action<string> report) {
-        if (link==null || Link(link)!=link) throw new ArgumentException("주소 확인이 필요합니다.");
-        var args=Arguments(link);
-        var binary=Binary();
+    async Task Execute(string args,string working,Action<string> report,int timeout) {
+        using var limit=CancellationTokenSource.CreateLinkedTokenSource(cancel.Token);
+        if(timeout>0) limit.CancelAfter(timeout);
+        var token=limit.Token;
+        var binary=await Binary(token);
+        var error=new StringBuilder();
+        using var p=new Process();
+        p.StartInfo=new ProcessStartInfo(binary,args){UseShellExecute=false,CreateNoWindow=true,
+            WorkingDirectory=working,RedirectStandardOutput=true,RedirectStandardError=true,
+            StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
+        p.OutputDataReceived+=(o,e)=>{if(e.Data!=null)report(e.Data);};
+        p.ErrorDataReceived+=(o,e)=>{
+            if(e.Data==null)return;
+            if(e.Data.StartsWith("STEP|"))report(e.Data);
+            else {error.AppendLine(e.Data);if(error.Length>5000)error.Remove(0,error.Length-5000);}
+        };
+        token.ThrowIfCancellationRequested();
+        p.Start();
+        using var stop=token.Register(()=>{try{p.Kill(true);}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}});
+        p.BeginOutputReadLine();p.BeginErrorReadLine();
+        await p.WaitForExitAsync();
+        token.ThrowIfCancellationRequested();
+        if(p.ExitCode!=0) throw new IOException(error.Length>0?error.ToString().Trim():"다운로드 오류 "+p.ExitCode);
+    }
+    internal async Task<Preview> Inspect(string link) {
+        var lines=new List<string>();
+        await Execute(Arguments(link,"bv+ba/b",true),Home,line=>{
+            if(line.StartsWith("{") || line.StartsWith("[")) lines.Add(line);
+        },150000);
+        return Preview.Parse(lines,link);
+    }
+    internal async Task<string> Run(string link, string folder, Action<string> report, string format="bv+ba/b",string container="") {
+        var args=Arguments(link,format,false,container);
         Directory.CreateDirectory(folder);
         string stage=Path.Combine(folder,".clip-"+Guid.NewGuid().ToString("N").Substring(0,12));
         Directory.CreateDirectory(stage);
         try {
             string path=null;
-            var error=new StringBuilder();
-            using(var p=new Process()) {
-                p.StartInfo = new ProcessStartInfo(binary,args) {UseShellExecute=false, CreateNoWindow=true,
-                    WorkingDirectory=stage,RedirectStandardOutput=true,RedirectStandardError=true,
-                    StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
-                p.OutputDataReceived+=delegate(object o,DataReceivedEventArgs e) {
-                    string line=e.Data;
-                    if (line==null) return;
-                    if (line.StartsWith("FILE|")) path=line.Substring(5);
-                    else report(line);
-                };
-                p.ErrorDataReceived+=delegate(object o,DataReceivedEventArgs e) {
-                    if(e.Data==null) return;
-                    if(e.Data.StartsWith("STEP|")) report(e.Data);
-                    else { error.AppendLine(e.Data); if(error.Length>5000) error.Remove(0,error.Length-5000); }
-                };
-                lock(gate) {
-                    if(stopped) throw new OperationCanceledException();
-                    job=CreateJobObject(IntPtr.Zero,null);
-                    if(job==IntPtr.Zero) throw new IOException("다운로드 작업을 준비하지 못했습니다.");
-                    p.Start();
-                    if(!AssignProcessToJobObject(job,p.Handle)) {
-                        if(!p.HasExited) p.Kill();
-                        throw new IOException("다운로드 프로세스를 시작하지 못했습니다.");
-                    }
-                }
-                p.BeginOutputReadLine(); p.BeginErrorReadLine();
-                p.WaitForExit();
-                lock(gate) {
-                    if(stopped) throw new OperationCanceledException();
-                    if(p.ExitCode!=0) throw new Exception(error.Length>0 ? error.ToString().Trim() : "다운로드 엔진 오류 " + p.ExitCode);
-                    if(string.IsNullOrEmpty(path)) throw new Exception("진행 중인 실시간 방송은 저장할 수 없습니다.");
-                    path=Path.GetFullPath(Path.Combine(stage,path));
-                    if(!string.Equals(Path.GetDirectoryName(path),stage,StringComparison.OrdinalIgnoreCase)
-                        || !Regex.IsMatch(path,@"\.(mp4|mkv|webm|mov|m4v|avi|flv|3gp|ts)\z",RegexOptions.IgnoreCase)
-                        || !File.Exists(path) || new FileInfo(path).Length==0) throw new IOException("완성된 동영상 파일을 확인할 수 없습니다.");
-                    string result=MoveUnique(path,folder);
-                    committed=true;
-                    return result;
-                }
+            await Execute(args,stage,line=>{
+                if(line.StartsWith("FILE|")) path=line.Substring(5);
+                else report(line);
+            },0);
+            {
+                if(Stopped) throw new OperationCanceledException();
+                if(string.IsNullOrEmpty(path)) throw new Exception("진행 중인 실시간 방송은 저장할 수 없습니다.");
+                path=Path.GetFullPath(Path.Combine(stage,path));
+                if(container!="" && !path.EndsWith("."+container,StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("선택한 형식으로 병합하지 못했습니다. 다른 형식을 선택하세요.");
+                if(!string.Equals(Path.GetDirectoryName(path),stage,StringComparison.OrdinalIgnoreCase)
+                    || !Regex.IsMatch(path,@"\.(mp4|mkv|webm|mov|m4v|avi|flv|3gp|ts)\z",RegexOptions.IgnoreCase)
+                    || !File.Exists(path) || new FileInfo(path).Length==0) throw new IOException("완성된 동영상 파일을 확인할 수 없습니다.");
+                string result=MoveUnique(path,folder);
+                return result;
             }
         } finally {
-            lock(gate) { if(job!=IntPtr.Zero) { TerminateJobObject(job,1); CloseHandle(job); job=IntPtr.Zero; } }
             for(int i=0;i<4;i++) {
                 try { Directory.Delete(stage,true); break; }
                 catch(IOException) {Thread.Sleep(150);}

@@ -6,3 +6,10 @@
 bin/
 obj/
 .vs/
+
+artifacts/
+*.tar.gz
+.avalonia-build-tasks/
+out/
+/screen.png
+/preview.png
