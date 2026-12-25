@@ -26,6 +26,9 @@ internal class App:Application {
     public override void Initialize() {
         RequestedThemeVariant=ThemeVariant.Light;
         Styles.Add(new FluentTheme());
+        Resources["TextControlBorderBrushFocused"]=Brush.Parse("#5043EB");
+        Resources["TextControlPlaceholderForeground"]=Resources["TextControlPlaceholderForegroundPointerOver"]=
+            Resources["TextControlPlaceholderForegroundFocused"]=Brush.Parse("#68758D");
     }
     public override void OnFrameworkInitializationCompleted() {
         if(ApplicationLifetime is IClassicDesktopStyleApplicationLifetime d) d.MainWindow=new Clipdock();
@@ -60,23 +63,27 @@ internal sealed partial class Clipdock:Window {
         return g;
     }
     static TextBox Input(string hint)=>new(){Watermark=hint,CornerRadius=new CornerRadius(8),FontSize=14,
-        BorderBrush=Brush.Parse("#C8CFE2"),VerticalContentAlignment=VerticalAlignment.Center,Height=39};
-    static ComboBox Combo()=>new(){HorizontalAlignment=HorizontalAlignment.Stretch,Height=38,CornerRadius=new CornerRadius(8),
+        BorderBrush=Brush.Parse("#C8CFE2"),VerticalContentAlignment=VerticalAlignment.Center,Height=46};
+    static ComboBox Combo()=>new(){HorizontalAlignment=HorizontalAlignment.Stretch,Height=46,CornerRadius=new CornerRadius(8),
         Background=Brushes.White,BorderBrush=Brush.Parse("#C8CFE2"),FontSize=13};
-    readonly TextBox url=Input("YouTube 영상 또는 Shorts 링크"),destination=Input("저장할 폴더의 전체 경로");
-    readonly ComboBox container=Combo(),quality=Combo();
+    readonly TextBox url=Input("YouTube 링크를 붙여넣으세요");
+    readonly ComboBox quality=Combo();
     readonly TextBlock heading=T("",17,Ink,true),channel=T("",13,Indigo,true),stats=T("",12,Gray),
         duration=T("",12,Brushes.White,true),estimate=T("",12,Indigo),status=T("",14,Green,true),note=T("",12,Gray);
     readonly Image cover=new(){Stretch=Stretch.UniformToFill};
     readonly ProgressBar bar=new(){Minimum=0,Maximum=100,Height=5,Foreground=Indigo,IsVisible=false};
-    readonly Button go,choose,paste,facts,showFile,history,inspect,open;
+    readonly Button go,paste,facts,showFile,more;
     readonly Grid card;
-    string folder,saved,error;
+    readonly StackPanel report;
+    string folder,saved,error,mode;
+    int wanted; // Preferred height, 0 for the best available.
+    bool filling,queued;
     Engine lookup,current;
     Preview preview;
     bool closing;
-    static readonly string[] Modes={"","mp4","avc","webm","mkv"};
-    string Mode=>Modes[Math.Max(container.SelectedIndex,0)];
+    static readonly (string Key,string Name)[] Modes={("","자동"),("mp4","MP4"),("avc","MP4 (H.264)"),("webm","WebM"),("mkv","MKV")};
+    static readonly List<Choice> Presets=new[]{0,2160,1440,1080,720,480,360}
+        .Select(h=>new Choice{Height=h,Label=h==0?"최고 화질":Media.Quality(h)}).ToList();
     static string Setting(string name)=>Path.Combine(Engine.Home,name+".txt");
     static string ReadSetting(string key,string fallback) {
         try{return File.ReadAllText(Setting(key));} catch{return fallback;}
@@ -97,52 +104,53 @@ internal sealed partial class Clipdock:Window {
     }
     public Clipdock() {
         Title="Clipdock 1.1   ·   YouTube 다운로드";
-        Width=704;MinWidth=584;MinHeight=380;SizeToContent=SizeToContent.Height;
+        Width=600;MinWidth=480;SizeToContent=SizeToContent.Height;
         WindowStartupLocation=WindowStartupLocation.CenterScreen;
         Background=Brushes.White;
+        folder=ReadSetting("folder",DefaultFolder());
+        mode=ReadSetting("format","mp4");
+        if(!Modes.Any(m=>m.Key==mode))mode="mp4";
         using(var icon=Resource("Clipdock.ico")) Icon=new WindowIcon(icon);
-        var logo=new Image{Source=IconMetro(),Width=36,Height=36};
-        history=B("다운로드 기록",History);
-        inspect=B("파일 정보 열기",PickFile);
-        var head=Row("Auto,*,Auto,Auto,Auto",logo,T("Clipdock",23,Ink,true),inspect,history,B("앱 정보",About));
-        paste=B("붙여넣기",Paste);paste.Foreground=Indigo;
-        var entry=Row("*,Auto",url,paste);
+        var logo=new Image{Source=IconMetro(),Width=40,Height=40};
+        var brand=new StackPanel{Orientation=Orientation.Horizontal,Spacing=11,HorizontalAlignment=HorizontalAlignment.Center,
+            Margin=new Thickness(0,22,0,10)};
+        brand.Children.Add(logo);brand.Children.Add(T("Clipdock",28,Ink,true));
+        more=B("⋯",()=>{});more.Background=Brushes.Transparent;more.FontSize=18;more.Padding=new Thickness(10,2);
+        more.HorizontalAlignment=HorizontalAlignment.Right;more.VerticalAlignment=VerticalAlignment.Top;
+        more.Flyout=Menu();
+        ToolTip.SetTip(more,"더보기");
+        var head=new Grid();head.Children.Add(brand);head.Children.Add(more);
+        paste=B("붙여넣기",Paste);paste.Foreground=Indigo;paste.Padding=new Thickness(10,6);paste.Margin=new Thickness(0,0,6,0);
+        url.InnerRightContent=paste;
+        var entry=Row("*,136",url,quality);
+        Avalonia.Automation.AutomationProperties.SetName(more,"더보기");
+        Avalonia.Automation.AutomationProperties.SetName(url,"YouTube 영상 주소");
+        Avalonia.Automation.AutomationProperties.SetName(quality,"화질");
         var art=new Grid{Width=160,Height=90,Background=Brush.Parse("#232943")};
         var symbol=T("▶",21,Brushes.White);symbol.HorizontalAlignment=HorizontalAlignment.Center;
         art.Children.Add(symbol);art.Children.Add(cover);
         art.Children.Add(new Border{Child=duration,Background=Brush.Parse("#DA151929"),Padding=new Thickness(6,2),
             HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Bottom,CornerRadius=new CornerRadius(4),Margin=new Thickness(6)});
         heading.TextWrapping=TextWrapping.Wrap;heading.MaxLines=2;
-        var metadata=Stack(4,heading,channel,stats);metadata.VerticalAlignment=VerticalAlignment.Center;
+        var metadata=Stack(4,heading,channel,stats,estimate);metadata.VerticalAlignment=VerticalAlignment.Center;
         card=Row("Auto,*",new Border{CornerRadius=new CornerRadius(8),ClipToBounds=true,Child=art,Margin=new Thickness(0,0,6,0)},metadata);
         card.IsVisible=false;
-        container.ItemsSource=new[]{"자동","MP4","MP4 (H.264)","WebM","MKV"};
-        container.SelectedIndex=Math.Max(0,Array.IndexOf(Modes,ReadSetting("format","mp4")));
-        container.SelectionChanged+=(_,_)=>{
-            Options();
-            try{Remember("format",Mode);}catch{State("형식을 기억할 수 없습니다.","이번 실행에는 적용됩니다.",Red);}
+        quality.SelectionChanged+=(_,_)=>{
+            if(!filling && quality.SelectedItem is Choice c)wanted=quality.SelectedIndex==0?0:c.Height;
+            Selection();
         };
-        quality.SelectionChanged+=(_,_)=>Selection();
-        estimate.HorizontalAlignment=HorizontalAlignment.Right;
-        var pick=Row("176,*",Stack(6,T("파일 형식",13,Ink,true),container),Stack(6,Row("Auto,*",T("화질",13,Ink,true),estimate),quality));
-        folder=ReadSetting("folder",DefaultFolder());
-        destination.Text=folder;
-        choose=B("폴더 선택",PickFolder);
-        open=B("열기",()=>{if(ApplyFolder())Reveal(folder,false);});
-        var where=Row("Auto,*,Auto,Auto",T("저장 위치",13,Ink,true),destination,choose,open);
-        go=B("영상 정보 확인",Start,true);
-        go.HorizontalAlignment=HorizontalAlignment.Stretch;go.FontSize=16;go.Height=47;
+        go=B("다운로드",Start,true);
+        go.HorizontalAlignment=HorizontalAlignment.Stretch;go.FontSize=16;go.Height=48;go.VerticalContentAlignment=VerticalAlignment.Center;
         go.IsDefault=true;
         facts=B("영상 정보",()=>Details(saved));facts.Foreground=Indigo;
         showFile=B("파일 보기",()=>{if(error!=null)Message("상세 정보",error);else Reveal(saved,true);});
-        var footer=new Border{Padding=new Thickness(26,15),Background=Brush.Parse("#F6F7FC"),
-            Child=Stack(7,Row("*,Auto,Auto",Stack(4,status,note),facts,showFile),bar)};
-        var body=Stack(15,head,Stack(5,T("YouTube 영상 다운로드",23,Ink,true),
-            T("링크를 붙여넣으면 저장 가능한 화질과 예상 용량이 표시됩니다.",13,Gray)),entry,card,pick,where,go);
-        body.Margin=new Thickness(26,21,26,18);
-        Content=new ScrollViewer{Content=Stack(0,body,footer)};
+        report=Stack(8,Row("*,Auto,Auto",Stack(4,status,note),facts,showFile),bar);
+        var body=Stack(12,head,entry,go,card,report);
+        card.Margin=report.Margin=new Thickness(0,6,0,0);
+        body.Margin=new Thickness(26,14,26,28);
+        Content=new ScrollViewer{Content=body};
         Options();Ready();
-        url.TextChanged+=(_,_)=>Refresh();
+        url.TextChanged+=(_,_)=>{paste.IsVisible=string.IsNullOrEmpty(url.Text);Refresh();};
         Opened+=(_,_)=>{
             var screen=Screens.ScreenFromWindow(this);
             if(screen!=null) MaxHeight=screen.WorkingArea.Height/screen.Scaling-60;
@@ -162,57 +170,69 @@ internal sealed partial class Clipdock:Window {
         int length=br.ReadInt32();s.Position=br.ReadInt32();
         return new Bitmap(new MemoryStream(br.ReadBytes(length)));
     }
-    void Ready()=>State("다운로드 준비 완료","YouTube 약관과 권리자가 허용하는 범위에서만 사용하세요.");
+    void Ready(){error=null;report.IsVisible=false;}
     void State(string message,string info,IBrush color=null,string problem=null) {
         status.Text=message;status.Foreground=color??Green;note.Text=info;ToolTip.SetTip(note,info);
-        error=problem;
+        error=problem;report.IsVisible=true;
         showFile.Content=problem==null?"파일 보기":"상세 보기";
         facts.IsVisible=saved!=null;
         showFile.IsVisible=saved!=null || problem!=null;
     }
+    // Before a lookup the list holds common presets; afterwards, only what the video offers.
     void Options() {
-        var items=preview?.Options(Mode);
-        quality.ItemsSource=items==null?new[]{"최고 화질 · 자동 선택"}:items.Count==0?new[]{"제공되지 않는 형식"}:items;
-        quality.SelectedIndex=0;
-        quality.IsEnabled=items!=null && items.Count>0 && current==null;
+        var items=preview?.Options(mode)??Presets;
+        filling=true;
+        quality.ItemsSource=items;
+        quality.SelectedIndex=Choice.Nearest(items,wanted);
+        filling=false;
+        quality.IsEnabled=items.Count>0 && current==null;
         Selection();
+        if(preview!=null && items.Count==0)Unavailable();
     }
+    void Unavailable()=>State(Modes.First(m=>m.Key==mode).Name+" 형식이 없는 영상입니다.","오른쪽 위 ⋯ 메뉴에서 파일 형식을 바꿔 주세요.",Red);
     void Selection() {
         if(current!=null)return;
         var selected=quality.SelectedItem as Choice;
-        estimate.Text=selected==null?"":selected.Codec+"   ·   "+selected.Size;
-        go.IsEnabled=lookup==null && (preview==null || selected!=null);
-        go.Content=lookup!=null?"영상 정보 확인 중…":preview==null?"영상 정보 확인":
-            selected==null?"다른 파일 형식을 선택하세요":(Mode==""?"":container.SelectedItem+" · ")+(quality.SelectedIndex==0?"최고 화질로 다운로드":"선택 화질로 다운로드");
+        estimate.Text=selected?.Id==null?"":selected.Codec+"   ·   "+selected.Size;
+        go.IsEnabled=!queued;
+        go.Content=queued?"영상 확인 중…":"다운로드";
     }
-    async void Refresh() {
+    async void Refresh(bool download=false) {
         lookup?.Stop();
+        queued=download;
         saved=null;preview=null;lookup=null;
         card.IsVisible=false;cover.Source=null;
         Ready();
         var link=Engine.Link(url.Text);
         if(link==null) {Options();return;}
         var run=lookup=new Engine();
-        Options();State("영상 정보 확인 중",File.Exists(Engine.CachePath)?"사용 가능한 화질을 확인하고 있습니다.":"공식 GitHub에서 yt-dlp를 받아 검증합니다.",Indigo);
+        Options();State("영상 확인 중",File.Exists(Engine.CachePath)?"저장할 수 있는 화질을 찾고 있습니다.":"공식 GitHub에서 yt-dlp를 받아 검증합니다.",Indigo);
         try {
             await Task.Delay(420);
             if(run.Stopped)return;
             var result=await Task.Run(()=>run.Inspect(link));
             if(run.Stopped)return;
-            preview=result;
+            Ready();
             ShowPreview(result);
-            State("영상 정보 확인 완료","형식과 화질을 선택한 후 다운로드하세요.");
             _=LoadCover(result);
         } catch(Exception ex) {
             if(!run.Stopped) State("영상 정보를 가져오지 못했습니다.",Friendly(ex.Message),Red,ex.Message);
-        } finally {if(lookup==run){lookup=null;Options();}}
+        } finally {
+            if(lookup==run) {
+                bool start=queued && preview!=null;
+                lookup=null;queued=false;Selection();
+                if(start)Start();
+            }
+        }
     }
     internal void ShowPreview(Preview item) {
+        preview=item;
         heading.Text=item.title;ToolTip.SetTip(heading,item.title);
         channel.Text=item.channel;
         stats.Text=item.upload_date+"    ·    "+(item.view_count.HasValue?"조회수 "+item.view_count.Value.ToString("N0")+"회":"조회수 미제공");
         duration.Text=Media.Time(item.duration??0);
         card.IsVisible=true;
+        Options();
     }
     async Task LoadCover(Preview item) {
         try {
@@ -221,7 +241,7 @@ internal sealed partial class Clipdock:Window {
         }catch(Exception){/* Text preview is still useful without an image. */}
     }
     void Busy(bool b) {
-        url.IsEnabled=choose.IsEnabled=paste.IsEnabled=history.IsEnabled=inspect.IsEnabled=container.IsEnabled=destination.IsEnabled=open.IsEnabled=!b;
+        url.IsEnabled=paste.IsEnabled=more.IsEnabled=!b;
         quality.IsEnabled=!b && quality.SelectedItem is Choice;
         go.IsDefault=!b;go.IsEnabled=true;
         go.Background=b?Ink:Indigo;
@@ -249,19 +269,20 @@ internal sealed partial class Clipdock:Window {
     }
     async void Start() {
         if(current!=null){go.IsEnabled=false;current.Stop();return;}
-        if(lookup!=null)return;
+        if(lookup!=null){queued=true;Selection();return;}
         var link=Engine.Link(url.Text);
         if(link==null){State("영상 주소를 확인하세요.","YouTube 영상 또는 Shorts 링크를 한 개 입력하세요.",Red);return;}
-        if(preview==null){Refresh();return;}
-        if(quality.SelectedItem is not Choice choice || !ApplyFolder())return;
-        string mode=Mode=="avc"?"mp4":Mode;
+        if(preview==null){Refresh(true);return;}
+        if(quality.SelectedItem is not Choice choice){Unavailable();return;}
+        if(!ApplyFolder(folder))return;
+        string type=mode=="avc"?"mp4":mode;
         var run=current=new Engine();
         saved=null;Busy(true);
         State("다운로드 준비 중",choice.Label,Indigo);
         try {
             saved=await Task.Run(()=>run.Run(link,folder,line=>{
                 if(line.StartsWith("STEP|")) Dispatcher.UIThread.Post(()=>{if(run==current && !run.Stopped && saved==null)Progress(line);});
-            },choice.Id,mode));
+            },choice.Id,type));
             go.IsEnabled=false;
             Media m=null;
             try{m=await Task.Run(()=>Media.Read(saved));}catch{}

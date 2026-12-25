@@ -30,6 +30,13 @@ internal class Track {
 }
 internal class Choice {
     public string Id,Size,Label,Codec;
+    public int Height;
+    // Options run from best to worst: take the best one within the wanted height, else the smallest.
+    internal static int Nearest(List<Choice> items,int wanted) {
+        if(wanted==0 || items.Count==0) return items.Count==0?-1:0;
+        int i=items.FindIndex(c=>c.Height>0 && c.Height<=wanted);
+        return i<0?items.Count-1:i;
+    }
     public override string ToString() {return Label;}
 }
 internal class Preview {
@@ -59,15 +66,15 @@ internal class Preview {
             if((mp4 && t.ext!="mp4") || (webm && t.ext!="webm") || (mode=="avc" && !t.vcodec.StartsWith("avc"))) continue;
             bool separate=t.acodec=="none";
             if(separate && audio==null) continue;
-            string dim=Media.Dimensions(t.width.Value,t.height.Value);
-            if(!seen.Add(dim)) continue;
+            int height=Media.Height(t.width.Value,t.height.Value);
+            if(!seen.Add(Media.Quality(height))) continue;
             var videoBytes=t.Bytes(duration??0);
             var soundBytes=separate?audio.Bytes(duration??0):0;
             var size=videoBytes>0 && (!separate || soundBytes>0)?"약 "+Media.Size(videoBytes+soundBytes):"용량 미상";
-            string fps=t.fps>0?"  ·  "+t.fps.Value.ToString("0.##")+" fps":"";
-            options.Add(new Choice{Id=t.format_id+(separate?"+"+audio.format_id:""),Size=size,
+            string fps=t.fps>30?" "+Math.Round(t.fps.Value)+"fps":"";
+            options.Add(new Choice{Height=height,Id=t.format_id+(separate?"+"+audio.format_id:""),Size=size,
                 Codec=Media.Codec(t.vcodec)+" + "+Media.Codec(separate?audio.acodec:t.acodec),
-                Label=(options.Count==0?"최고  ·  ":"")+dim+fps});
+                Label=Media.Quality(height)+fps});
         }
         return options;
     }
@@ -107,6 +114,9 @@ internal class Media {
         int shortSide=Math.Min(w,h);
         return (shortSide>=4320?"8K  ·  ":shortSide>=2160?"4K  ·  ":"")+w+" × "+h;
     }
+    // Cropped and vertical videos keep the name of their 16:9 equivalent, as YouTube labels them.
+    internal static int Height(int w,int h) => Math.Max(Math.Min(w,h),(int)Math.Round(Math.Max(w,h)*9/16.0));
+    internal static string Quality(int height) => height>=4320?"8K":height>=2160?"4K":height+"p";
     internal static string Codec(string code) {
         string c=(code??"—").Split('.')[0].ToUpperInvariant();
         switch(c) {case "AVC1":case "H264":return "H.264";case "AV01":return "AV1";case "MP4A":return "AAC";case "VP09":return "VP9";default:return c;}
