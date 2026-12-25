@@ -67,7 +67,8 @@ internal sealed partial class Clipdock:Window {
     static ComboBox Combo()=>new(){HorizontalAlignment=HorizontalAlignment.Stretch,Height=46,CornerRadius=new CornerRadius(8),
         Background=Brushes.White,BorderBrush=Brush.Parse("#C8CFE2"),FontSize=13};
     readonly TextBox url=Input("YouTube 링크를 붙여넣으세요");
-    readonly ComboBox quality=Combo();
+    readonly TextBox from=Input("처음"),to=Input("끝");
+    readonly ComboBox quality=Combo(),rotation=Combo();
     readonly TextBlock heading=T("",17,Ink,true),channel=T("",13,Indigo,true),stats=T("",12,Gray),
         duration=T("",12,Brushes.White,true),estimate=T("",12,Indigo),status=T("",14,Green,true),note=T("",12,Gray);
     readonly Image cover=new(){Stretch=Stretch.UniformToFill};
@@ -75,6 +76,8 @@ internal sealed partial class Clipdock:Window {
     readonly Button go,paste,facts,showFile,more;
     readonly Grid card;
     readonly StackPanel report;
+    readonly Grid edit;
+    double length; // Seconds being downloaded, for progress.
     string folder,saved,error,mode;
     int wanted; // Preferred height, 0 for the best available.
     bool filling,queued;
@@ -144,8 +147,22 @@ internal sealed partial class Clipdock:Window {
         go.IsDefault=true;
         facts=B("영상 정보",()=>Details(saved));facts.Foreground=Indigo;
         showFile=B("파일 보기",()=>{if(error!=null)Message("상세 정보",error);else Reveal(saved,true);});
+        foreach(var box in new[]{from,to}) {
+            box.Height=36;box.FontSize=13;box.Width=78;box.MinWidth=0;box.TextAlignment=TextAlignment.Center;
+            ToolTip.SetTip(box,"예: 1:23 또는 1:02:03. 비워 두면 전체를 받습니다.");
+            box.TextChanged+=(_,_)=>{
+                if(preview!=null && current==null && saved==null && error==null)Ready();
+                Selection();
+            };
+        }
+        rotation.Height=36;rotation.ItemsSource=new[]{"회전 없음","오른쪽 90°","180°","왼쪽 90°"};rotation.SelectedIndex=0;
+        Avalonia.Automation.AutomationProperties.SetName(from,"구간 시작");
+        Avalonia.Automation.AutomationProperties.SetName(to,"구간 끝");
+        Avalonia.Automation.AutomationProperties.SetName(rotation,"회전");
+        edit=Row("Auto,Auto,Auto,Auto,*,136",T("구간",13,Ink,true),from,T("–",13,Gray),to,new Panel(),rotation);
+        edit.IsVisible=false;
         report=Stack(8,Row("*,Auto,Auto",Stack(4,status,note),facts,showFile),bar);
-        var body=Stack(12,head,entry,go,card,report);
+        var body=Stack(12,head,entry,go,card,edit,report);
         card.Margin=report.Margin=new Thickness(0,6,0,0);
         body.Margin=new Thickness(26,14,26,28);
         Content=new ScrollViewer{Content=body};
@@ -193,15 +210,23 @@ internal sealed partial class Clipdock:Window {
     void Selection() {
         if(current!=null)return;
         var selected=quality.SelectedItem as Choice;
-        estimate.Text=selected?.Id==null?"":selected.Codec+"   ·   "+selected.Size;
+        estimate.Text=selected?.Id==null?"":selected.Codec+"   ·   "+Estimate(selected.Bytes);
         go.IsEnabled=!queued;
         go.Content=queued?"영상 확인 중…":"다운로드";
+    }
+    string Estimate(double bytes) {
+        double total=preview?.duration??0;
+        if(!Media.TrySection(from.Text,to.Text,total,out var section))return "구간 확인 필요";
+        if(bytes<=0)return "용량 미상";
+        if(section is var (start,end) && total>0)bytes*=(Math.Min(end,total)-start)/total;
+        return "약 "+Media.Size(bytes);
     }
     async void Refresh(bool download=false) {
         lookup?.Stop();
         queued=download;
         saved=null;preview=null;lookup=null;
-        card.IsVisible=false;cover.Source=null;
+        card.IsVisible=edit.IsVisible=false;cover.Source=null;
+        from.Text=to.Text="";rotation.SelectedIndex=0;
         Ready();
         var link=Engine.Link(url.Text);
         if(link==null) {Options();return;}
@@ -231,7 +256,7 @@ internal sealed partial class Clipdock:Window {
         channel.Text=item.channel;
         stats.Text=item.upload_date+"    ·    "+(item.view_count.HasValue?"조회수 "+item.view_count.Value.ToString("N0")+"회":"조회수 미제공");
         duration.Text=Media.Time(item.duration??0);
-        card.IsVisible=true;
+        card.IsVisible=edit.IsVisible=true;
         Options();
     }
     async Task LoadCover(Preview item) {
@@ -241,7 +266,7 @@ internal sealed partial class Clipdock:Window {
         }catch(Exception){/* Text preview is still useful without an image. */}
     }
     void Busy(bool b) {
-        url.IsEnabled=paste.IsEnabled=more.IsEnabled=!b;
+        url.IsEnabled=paste.IsEnabled=more.IsEnabled=edit.IsEnabled=!b;
         quality.IsEnabled=!b && quality.SelectedItem is Choice;
         go.IsDefault=!b;go.IsEnabled=true;
         go.Background=b?Ink:Indigo;
@@ -250,6 +275,12 @@ internal sealed partial class Clipdock:Window {
     }
     void Progress(string line) {
         var v=line.Split('|');
+        if(v[0]=="TIME") {
+            if(length<=0 || !double.TryParse(v[1],System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var us))return;
+            bar.IsIndeterminate=false;bar.Value=Math.Clamp(us/1e4/length,0,100);
+            State("구간 다운로드 중    "+bar.Value.ToString("0")+"%",preview.title,Indigo);
+            return;
+        }
         if(v.Length!=4 || v[0]!="STEP")return;
         bool known=double.TryParse(v[2].Trim().TrimEnd('%'),System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var n);
         bar.IsIndeterminate=!known;
@@ -274,15 +305,22 @@ internal sealed partial class Clipdock:Window {
         if(link==null){State("영상 주소를 확인하세요.","YouTube 영상 또는 Shorts 링크를 한 개 입력하세요.",Red);return;}
         if(preview==null){Refresh(true);return;}
         if(quality.SelectedItem is not Choice choice){Unavailable();return;}
+        double total=preview.duration??0;
+        if(!Media.TrySection(from.Text,to.Text,total,out var section)) {
+            State("구간을 확인하세요.","1:23처럼 입력하고, 영상 길이("+Media.Time(total)+") 안에서 시작이 끝보다 앞서야 합니다.",Red);
+            return;
+        }
+        length=section is var (start,end)?(double.IsInfinity(end)?total:end)-start:0;
+        int turn=rotation.SelectedIndex*90;
         if(!ApplyFolder(folder))return;
         string type=mode=="avc"?"mp4":mode;
         var run=current=new Engine();
         saved=null;Busy(true);
-        State("다운로드 준비 중",choice.Label,Indigo);
+        State(section==null?"다운로드 준비 중":"구간 다운로드 중",preview.title,Indigo);
         try {
             saved=await Task.Run(()=>run.Run(link,folder,line=>{
-                if(line.StartsWith("STEP|")) Dispatcher.UIThread.Post(()=>{if(run==current && !run.Stopped && saved==null)Progress(line);});
-            },choice.Id,type));
+                if(line.StartsWith("STEP|") || line.StartsWith("TIME|")) Dispatcher.UIThread.Post(()=>{if(run==current && !run.Stopped && saved==null)Progress(line);});
+            },choice.Id,type,section,turn));
             go.IsEnabled=false;
             Media m=null;
             try{m=await Task.Run(()=>Media.Read(saved));}catch{}

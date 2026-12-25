@@ -23,6 +23,10 @@ internal class Tests {
             if(string.Join(",",choices)!="4K 60fps,1080p" || Media.Height(3840,1600)!=2160 || Media.Height(1080,1920)!=1080
                 || Choice.Nearest(choices,0)!=0 || Choice.Nearest(choices,1440)!=1 || Choice.Nearest(choices,480)!=1
                 || Choice.Nearest(item.Options("webm"),720)!=-1)throw new Exception("Quality");
+            if(!Media.TrySection("","",120,out var part) || part!=null || !Media.TrySection("0:00","2:00",120,out part) || part!=null
+                || !Media.TrySection("1:03.5","73.5",120,out part) || part!=(63.5,73.5) || !Media.TrySection("1:00","",120,out part) || part!=(60,double.PositiveInfinity)
+                || Media.TrySection("1:30","1:00",120,out _) || Media.TrySection("2:00","",120,out _) || Media.TrySection("1:75","",120,out _)
+                || Media.TrySection("-5","",120,out _) || Media.TrySection("a\"b","",120,out _) || !Media.TryTime("1:02:03",out var hms) || hms!=3723)throw new Exception("Section");
             if(!Clipdock.ReadResource("LICENSE").Contains("Clipdock contributors"))throw new Exception("MIT");
             if(args.Contains("--probe-test")) {
                 var m=Media.Read(args.Last());
